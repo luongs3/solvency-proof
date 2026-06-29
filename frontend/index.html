@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SolvencyProof — ZK Proof-of-Reserves on Stellar</title>
+<style>
+  :root { --bg:#0c0e14; --card:#151926; --ink:#e7ecf3; --muted:#8a93a6; --acc:#f6a623; --ok:#39d98a; --bad:#ff5c6c; --line:#222838; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 ui-sans-serif,system-ui,Segoe UI,Roboto,sans-serif; }
+  header { padding:28px 22px 8px; }
+  h1 { margin:0; font-size:22px; letter-spacing:.3px; }
+  .sub { color:var(--muted); margin-top:4px; }
+  .wrap { max-width:920px; margin:0 auto; padding:16px 22px 60px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+  @media (max-width:760px){ .grid{ grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; }
+  .card h2 { margin:0 0 12px; font-size:15px; color:var(--acc); text-transform:uppercase; letter-spacing:.8px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
+  input, textarea { width:100%; background:#0e1320; border:1px solid var(--line); color:var(--ink); border-radius:9px; padding:9px 11px; font:inherit; }
+  textarea { min-height:78px; resize:vertical; font-family:ui-monospace,Menlo,monospace; font-size:13px; }
+  button { margin-top:14px; background:var(--acc); color:#1a1300; border:0; border-radius:10px; padding:11px 16px; font-weight:700; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .verdict { margin-top:14px; padding:12px 14px; border-radius:10px; font-weight:700; display:none; }
+  .verdict.ok { background:rgba(57,217,138,.12); color:var(--ok); border:1px solid rgba(57,217,138,.4); display:block; }
+  .verdict.bad { background:rgba(255,92,108,.12); color:var(--bad); border:1px solid rgba(255,92,108,.4); display:block; }
+  pre { background:#0e1320; border:1px solid var(--line); border-radius:9px; padding:11px; overflow:auto; font-size:12px; color:var(--muted); max-height:200px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .pill { font-size:11px; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:2px 9px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:7px 6px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; }
+  a { color:var(--acc); }
+  .note { color:var(--muted); font-size:12px; margin-top:8px; }
+</style>
+</head>
+<body>
+<header class="wrap" style="padding-bottom:0">
+  <h1>SolvencyProof <span class="pill">Stellar · BLS12-381 · Groth16</span></h1>
+  <div class="sub">Prove <b>reserves ≥ total customer liabilities</b> without revealing a single balance.</div>
+</header>
+
+<div class="wrap">
+  <div class="grid">
+    <div class="card">
+      <h2>Issuer — generate a proof</h2>
+      <label>Customer liabilities (comma-separated, up to 8)</label>
+      <input id="balances" value="1000,2500,300,7500,120,4400,60,9000" />
+      <label>Total reserves (private)</label>
+      <input id="reserves" value="30000" />
+      <button id="prove">Generate ZK proof</button>
+      <div id="verdict" class="verdict"></div>
+      <div class="note">Runs snarkjs in your browser. The balances and reserve never leave this page — only the proof and the 1-bit <code>solvent</code> output do.</div>
+      <label style="margin-top:14px">proof.json</label>
+      <pre id="proofOut">—</pre>
+    </div>
+
+    <div class="card">
+      <h2>Public — on-chain attestations</h2>
+      <label>SolvencyProof contract id (testnet)</label>
+      <input id="cid" placeholder="C... (from build/contract_id.txt)" />
+      <button id="load">Load attestation history</button>
+      <table style="margin-top:12px">
+        <thead><tr><th>#</th><th>Ledger</th><th>Time (UTC)</th><th>Status</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="4" style="color:var(--muted)">No data loaded.</td></tr></tbody>
+      </table>
+      <div class="note" id="explorer"></div>
+    </div>
+  </div>
+</div>
+
+<!-- snarkjs (browser build). Build artifacts (solvency.wasm, solvency_final.zkey) are produced
+     by scripts/solvency-demo.sh and served from /public. -->
+<script src="https://cdn.jsdelivr.net/npm/snarkjs@0.7.6/build/snarkjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+
+$("prove").onclick = async () => {
+  const v = $("verdict"); v.className = "verdict";
+  try {
+    const balances = $("balances").value.split(",").map(s => s.trim()).filter(Boolean);
+    while (balances.length < 8) balances.push("0");        // circuit fixed at N=8
+    const reserves = $("reserves").value.trim();
+    $("prove").disabled = true; v.style.display="none";
+    const input = { balances: balances.slice(0,8), reserves };
+    const { proof, publicSignals } = await snarkjs.groth16.fullProve(
+      input, "/public/solvency.wasm", "/public/solvency_final.zkey"
+    );
+    $("proofOut").textContent = JSON.stringify(proof, null, 1);
+    const solvent = publicSignals[0] === "1";
+    v.className = "verdict " + (solvent ? "ok" : "bad");
+    v.textContent = solvent
+      ? "✓ SOLVENT — proof attests reserves ≥ total liabilities. Submit it on-chain."
+      : "✗ NOT SOLVENT — reserves < liabilities. This proof would be rejected by the contract.";
+  } catch (e) {
+    v.className = "verdict bad"; v.textContent = "Error: " + e.message;
+  } finally { $("prove").disabled = false; }
+};
+
+// Read attestation history from a public Stellar RPC (no wallet needed for reads).
+$("load").onclick = async () => {
+  const cid = $("cid").value.trim();
+  const rows = $("rows");
+  if (!/^C[A-Z0-9]{55}$/.test(cid)) { rows.innerHTML = '<tr><td colspan="4" style="color:var(--bad)">Enter a valid contract id.</td></tr>'; return; }
+  $("explorer").innerHTML = `Explorer: <a target="_blank" href="https://stellar.expert/explorer/testnet/contract/${cid}">stellar.expert/.../${cid.slice(0,8)}…</a>`;
+  rows.innerHTML = '<tr><td colspan="4" style="color:var(--muted)">Querying testnet… (count via contract_count; full reads through the RPC simulate API)</td></tr>';
+  // For the demo, the dashboard links to stellar.expert which renders the on-chain
+  // attestation events directly. Programmatic reads use @stellar/stellar-sdk's
+  // rpc.Server.getContractData — wired in the React build; omitted here to keep one file.
+};
+</script>
+</body>
+</html>
